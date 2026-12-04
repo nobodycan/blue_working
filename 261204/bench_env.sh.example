@@ -1,0 +1,73 @@
+#!/bin/bash
+# bench_env.sh.example — 昇腾单机 PD 混部（纯 HBM vs Mooncake vs MemCache）中心配置文件模板
+# 使用方式：复制为 bench_env.sh 后填写实际路径与参数，禁止修改下游脚本中的路径变量。
+# 约定：全程关闭 DSpark，所有对比组均通过同一份配置注入，确保零硬编码与严格单变量。
+
+# ===== 1. 运行标识与执行模式 =====
+export RUN_TAG="${RUN_TAG:-261204}"
+export EXEC_MODE="${EXEC_MODE:-local}"              # local（宿主机直跑） | ssh（远端编排）
+export SSH_HOST="${SSH_HOST:-}"                     # EXEC_MODE=ssh 时填写目标 SSH 别名；local 时留空
+
+# ===== 2. 本地与远端工作目录（必填） =====
+export LOCAL_ROOT="${LOCAL_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+export LOCAL_WORK_DIR="${LOCAL_WORK_DIR:-${LOCAL_ROOT}/${RUN_TAG}}"
+export REMOTE_ROOT="${REMOTE_ROOT:-}"               # 必填：宿主机/容器挂载的远端工作根目录（不可写死在脚本内）
+export WORK_DIR="${WORK_DIR:-${REMOTE_ROOT:+${REMOTE_ROOT}/${RUN_TAG}}}"
+
+# ===== 3. 容器、模型与工具路径（必填） =====
+export SERVE_CONTAINER="${SERVE_CONTAINER:-dsv4-serve}"
+export BENCH_CONTAINER="${BENCH_CONTAINER:-dsv4-aisbench}"
+export RELOAD_MODE="${RELOAD_MODE:-in_container}"    # in_container（容器内杀进程重启） | recreate_container（删容器重建）
+export CONTAINER_START_SCRIPT="${CONTAINER_START_SCRIPT:-}" # RELOAD_MODE=recreate_container 时必填：容器启动脚本路径
+export AISBENCH_TOOLS_DIR="${AISBENCH_TOOLS_DIR:-}" # 必填：aisbench_auto_tools_prefix 目录路径
+export PARSE_SCRIPT="${PARSE_SCRIPT:-}"             # 必填：matrix_parse.py 路径
+export VLLM_BASE_SCRIPT="${VLLM_BASE_SCRIPT:-}"     # 可选：原参考启动脚本路径，用于 Phase 0 对照核验
+export MODEL_PATH="${MODEL_PATH:-}"                 # 必填：模型权重目录路径
+export WEIGHT_SHARD_GLOB="${WEIGHT_SHARD_GLOB:-quant_model_weights-*.safetensors}"
+export MIN_WEIGHT_SHARDS="${MIN_WEIGHT_SHARDS:-75}" # 为 0 时跳过权重分片数量检查
+export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-dsv4}"
+
+# ===== 4. 引擎通用参数（全组 100% 一致，全程关闭 DSpark） =====
+export VLLM_PORT="${VLLM_PORT:-8000}"
+export VLLM_API="http://127.0.0.1:${VLLM_PORT}"
+export BLOCK_SIZE="${BLOCK_SIZE:-32}"
+export MAX_MODEL_LEN="${MAX_MODEL_LEN:-786432}"
+export MAX_NUM_SEQS="${MAX_NUM_SEQS:-128}"
+export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-8192}"
+export GPU_MEM_UTIL="${GPU_MEM_UTIL:-0.9}"
+export KV_CACHE_MEMORY="${KV_CACHE_MEMORY:-}"       # 可选控容：留空使用 GPU_MEM_UTIL 全量；如 "14GiB"
+export ENABLE_DSA_CP="${ENABLE_DSA_CP:-0}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-10}"
+export HCCL_BUFFSIZE="${HCCL_BUFFSIZE:-1024}"
+export ASCEND_DEVICES="${ASCEND_DEVICES:-0,1,2,3,4,5,6,7}"
+export HCCL_PORT_RANGE="${HCCL_PORT_RANGE:-17000-18000}"
+
+# ===== 5. L2 内存池与服务端口（G1 Mooncake 与 G2 MemCache 严格对称） =====
+# 默认每卡 64GB（TP=8 总池 512GB），可容纳 12 条 128K×90% 前缀及 Measure 后缀增量且不触发 L2 淘汰。
+# 若宿主机可用 DRAM 或容器 /dev/shm 较小，请在所有组同步下调本值，并联动调整 N_LARGE 或 KV_CACHE_MEMORY。
+export L2_POOL_SIZE_PER_CARD="${L2_POOL_SIZE_PER_CARD:-64GB}"
+export L2_LOCAL_BUFFER_BYTES="${L2_LOCAL_BUFFER_BYTES:-2147483648}" # 2GB
+
+# Mooncake 参数
+export MOONCAKE_MASTER_IP="${MOONCAKE_MASTER_IP:-127.0.0.1}"
+export MOONCAKE_MASTER_PORT="${MOONCAKE_MASTER_PORT:-50088}"
+export MOONCAKE_LEASE_TTL_MS="${MOONCAKE_LEASE_TTL_MS:-600000}"
+
+# 昇腾 MemCache 参数
+export MMC_WORLD_SIZE="${MMC_WORLD_SIZE:-8}"
+export MMC_META_IP="${MMC_META_IP:-127.0.0.1}"
+export MMC_META_PORT="${MMC_META_PORT:-5000}"
+export MMC_CONFIG_STORE_PORT="${MMC_CONFIG_STORE_PORT:-6000}"
+export MMC_HCOM_PORT="${MMC_HCOM_PORT:-7000}"
+export MMC_EVICT_HIGH="${MMC_EVICT_HIGH:-90}"
+export MMC_EVICT_LOW="${MMC_EVICT_LOW:-80}"
+export MMC_CLIENT_TIMEOUT_SEC="${MMC_CLIENT_TIMEOUT_SEC:-180}"
+export MMC_CLIENT_RETRY_MS="${MMC_CLIENT_RETRY_MS:-10000}"
+export MMC_LAYERWISE_PROTO="${MMC_LAYERWISE_PROTO:-memcache_rdma}" # memcache_rdma | memcache_shm
+
+# ===== 6. 压测水位与数据集参数（Phase 1 启动 G0 标定后回填 N_LARGE） =====
+export INPUT_LEN="${INPUT_LEN:-131072}"
+export REPEAT_RATE="${REPEAT_RATE:-0.9}"
+export N_LARGE="${N_LARGE:-}"                       # Phase 1 由 G0 实测 N_HBM 后计算 ceil(1.8 * N_HBM) 回填
+export SEED="${SEED:-130}"
+export SETTLE="${SETTLE:-10}"
